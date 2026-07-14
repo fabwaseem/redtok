@@ -214,7 +214,10 @@ export function VideoPlayer({
       hls.loadSource(activeSrc);
       hls.attachMedia(video);
       hls.on(Hls.Events.MANIFEST_PARSED, () => {
-        if (active) video.play().catch(() => undefined);
+        if (!active) return;
+        video.muted = effectiveMuted;
+        video.volume = volume;
+        void video.play().catch(() => undefined);
       });
       hls.on(Hls.Events.ERROR, (_e, data) => {
         if (!data.fatal) return;
@@ -227,8 +230,6 @@ export function VideoPlayer({
         if (fallback && !triedFallbackRef.current) {
           triedFallbackRef.current = true;
           destroyHls();
-          // Trigger remount path via preferred src change isn't available;
-          // resolve fallback blob if needed
           void (async () => {
             if (shouldProxyMediaAsBlob(fallback)) {
               const blobUrl = await fetchMediaBlobViaExtension(fallback);
@@ -252,9 +253,22 @@ export function VideoPlayer({
     }
 
     video.src = activeSrc;
+    if (active) {
+      video.muted = effectiveMuted;
+      video.volume = volume;
+      void video.play().catch(() => setPlaying(false));
+    }
 
     return () => destroyHls();
-  }, [activeSrc, active, destroyHls, mp4Url, src]);
+  }, [
+    activeSrc,
+    active,
+    destroyHls,
+    mp4Url,
+    src,
+    effectiveMuted,
+    volume,
+  ]);
 
   useEffect(() => {
     const video = videoRef.current;
@@ -266,17 +280,23 @@ export function VideoPlayer({
       return;
     }
 
+    if (!activeSrc) return;
+
+    video.muted = effectiveMuted;
+    video.volume = volume;
     video.currentTime = 0;
     setCurrentTime(0);
     setChrome(false);
 
+    // Don't wait for readyState >= 2 — preload=metadata can deadlock
+    // waiting for loadeddata that only comes after play starts.
     const tryPlay = () => {
-      video.play().catch(() => setPlaying(false));
+      void video.play().catch(() => setPlaying(false));
     };
-    if (video.readyState >= 2) tryPlay();
-    else video.addEventListener("loadeddata", tryPlay, { once: true });
-    return () => video.removeEventListener("loadeddata", tryPlay);
-  }, [active, activeSrc, setChrome]);
+    tryPlay();
+    video.addEventListener("canplay", tryPlay, { once: true });
+    return () => video.removeEventListener("canplay", tryPlay);
+  }, [active, activeSrc, setChrome, effectiveMuted, volume]);
 
   useEffect(() => {
     const video = videoRef.current;
