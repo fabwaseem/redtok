@@ -8,6 +8,7 @@ import {
   SpeakerLow,
   SpeakerSlash,
 } from "@phosphor-icons/react";
+import Hls from "hls.js";
 import { formatVideoTime } from "./format";
 
 const SEEK_STEP = 10;
@@ -18,6 +19,8 @@ const ICON_XL = 64;
 
 interface Props {
   src: string;
+  hlsUrl?: string;
+  mp4Url?: string;
   poster?: string;
   active: boolean;
   muted: boolean;
@@ -26,8 +29,14 @@ interface Props {
   onVolumeChange: (volume: number) => void;
 }
 
+function isHls(url: string): boolean {
+  return /\.m3u8(\?|$)/i.test(url);
+}
+
 export function VideoPlayer({
   src,
+  hlsUrl,
+  mp4Url,
   poster,
   active,
   muted,
@@ -37,8 +46,10 @@ export function VideoPlayer({
 }: Props) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const progressRef = useRef<HTMLDivElement>(null);
+  const hlsRef = useRef<Hls | null>(null);
   const hideTimerRef = useRef<number | null>(null);
   const overlayTimerRef = useRef<number | null>(null);
+  const triedFallbackRef = useRef(false);
 
   const [playing, setPlaying] = useState(false);
   const [buffering, setBuffering] = useState(false);
@@ -48,9 +59,76 @@ export function VideoPlayer({
   const [overlayIcon, setOverlayIcon] = useState<"play" | "pause" | null>(null);
   const [skipHint, setSkipHint] = useState<"back" | "forward" | null>(null);
   const [volumeOpen, setVolumeOpen] = useState(false);
+  const [activeSrc, setActiveSrc] = useState(src);
 
   const progress = duration > 0 ? Math.min(1, currentTime / duration) : 0;
   const effectiveMuted = muted || volume === 0;
+
+  useEffect(() => {
+    // Prefer HLS when available (includes audio). Fall back to progressive.
+    setActiveSrc(hlsUrl || src);
+    triedFallbackRef.current = false;
+  }, [src, hlsUrl]);
+
+  const destroyHls = useCallback(() => {
+    if (hlsRef.current) {
+      hlsRef.current.destroy();
+      hlsRef.current = null;
+    }
+  }, []);
+
+  const attachSource = useCallback(
+    (url: string) => {
+      const video = videoRef.current;
+      if (!video || !url) return;
+
+      destroyHls();
+
+      const useHls = isHls(url);
+      if (useHls && Hls.isSupported()) {
+        const hls = new Hls({
+          enableWorker: true,
+          lowLatencyMode: false,
+          maxBufferLength: 30,
+        });
+        hlsRef.current = hls;
+        hls.loadSource(url);
+        hls.attachMedia(video);
+        hls.on(Hls.Events.MANIFEST_PARSED, () => {
+          if (active) {
+            video.play().catch(() => setPlaying(false));
+          }
+        });
+        hls.on(Hls.Events.ERROR, (_event, data) => {
+          if (!data.fatal) return;
+          const fallback = mp4Url && mp4Url !== url ? mp4Url : null;
+          if (fallback && !triedFallbackRef.current) {
+            triedFallbackRef.current = true;
+            destroyHls();
+            setActiveSrc(fallback);
+            return;
+          }
+          hls.destroy();
+          hlsRef.current = null;
+        });
+        return;
+      }
+
+      if (useHls && video.canPlayType("application/vnd.apple.mpegurl")) {
+        video.src = url;
+        return;
+      }
+
+      // Progressive MP4 / direct file
+      video.src = useHls && mp4Url ? mp4Url : url;
+    },
+    [active, destroyHls, mp4Url],
+  );
+
+  useEffect(() => {
+    attachSource(activeSrc);
+    return () => destroyHls();
+  }, [activeSrc, attachSource, destroyHls]);
 
   const showControls = useCallback(
     (autoHide = true) => {
@@ -144,11 +222,17 @@ export function VideoPlayer({
     if (active) {
       video.currentTime = 0;
       setCurrentTime(0);
-      video.play().catch(() => setPlaying(false));
-    } else {
-      video.pause();
+      const tryPlay = () => {
+        video.play().catch(() => setPlaying(false));
+      };
+      // Wait a tick so HLS can attach
+      if (video.readyState >= 2) tryPlay();
+      else video.addEventListener("loadeddata", tryPlay, { once: true });
+      return () => video.removeEventListener("loadeddata", tryPlay);
     }
-  }, [active, src]);
+
+    video.pause();
+  }, [active, activeSrc]);
 
   useEffect(() => {
     const video = videoRef.current;
@@ -176,6 +260,21 @@ export function VideoPlayer({
     const onTimeUpdate = () => setCurrentTime(video.currentTime);
     const onDurationChange = () => setDuration(video.duration || 0);
     const onSeeked = () => setCurrentTime(video.currentTime);
+    const onError = () => {
+      const mp4Fallback =
+        mp4Url && activeSrc !== mp4Url
+          ? mp4Url
+          : src && activeSrc !== src && !isHls(src)
+            ? src
+            : null;
+      if (mp4Fallback && !triedFallbackRef.current) {
+        triedFallbackRef.current = true;
+        destroyHls();
+        setActiveSrc(mp4Fallback);
+        return;
+      }
+      setPlaying(false);
+    };
 
     video.addEventListener("play", onPlay);
     video.addEventListener("pause", onPause);
@@ -186,6 +285,7 @@ export function VideoPlayer({
     video.addEventListener("durationchange", onDurationChange);
     video.addEventListener("loadedmetadata", onDurationChange);
     video.addEventListener("seeked", onSeeked);
+    video.addEventListener("error", onError);
 
     setPlaying(!video.paused);
     if (video.duration) setDuration(video.duration);
@@ -200,8 +300,9 @@ export function VideoPlayer({
       video.removeEventListener("durationchange", onDurationChange);
       video.removeEventListener("loadedmetadata", onDurationChange);
       video.removeEventListener("seeked", onSeeked);
+      video.removeEventListener("error", onError);
     };
-  }, [showControls, src]);
+  }, [showControls, activeSrc, mp4Url, hlsUrl, destroyHls, src]);
 
   useEffect(() => {
     if (!active) return;
@@ -299,9 +400,7 @@ export function VideoPlayer({
     >
       <video
         ref={videoRef}
-        key={src}
         className="rt-media-el"
-        src={src}
         poster={poster}
         playsInline
         loop
@@ -388,39 +487,9 @@ export function VideoPlayer({
         </div>
 
         <span className="rt-video-time">{formatVideoTime(currentTime)}</span>
-
-        <div
-          ref={progressRef}
-          className="rt-video-progress"
-          onMouseDown={(e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            startScrub(e.clientX);
-          }}
-          onTouchStart={(e) => {
-            e.stopPropagation();
-            const touch = e.touches[0];
-            if (touch) startScrub(touch.clientX);
-          }}
-          role="slider"
-          aria-label="Video progress"
-          aria-valuemin={0}
-          aria-valuemax={duration}
-          aria-valuenow={currentTime}
-        >
-          <div className="rt-video-progress-track">
-            <div
-              className="rt-video-progress-fill"
-              style={{ width: `${progress * 100}%` }}
-            />
-            <div
-              className="rt-video-progress-thumb"
-              style={{ left: `${progress * 100}%` }}
-            />
-          </div>
-        </div>
-
-        <span className="rt-video-time">{formatVideoTime(duration)}</span>
+        <span className="rt-video-time rt-video-time-end">
+          {formatVideoTime(duration)}
+        </span>
 
         <div
           className={`rt-player-volume${volumeOpen ? " open" : ""}`}
@@ -448,6 +517,33 @@ export function VideoPlayer({
             onChange={(e) => handleVolume(Number(e.target.value))}
             onClick={(e) => e.stopPropagation()}
             aria-label="Volume"
+          />
+        </div>
+      </div>
+
+      <div
+        ref={progressRef}
+        className="rt-player-scrub"
+        onMouseDown={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          startScrub(e.clientX);
+        }}
+        onTouchStart={(e) => {
+          e.stopPropagation();
+          const touch = e.touches[0];
+          if (touch) startScrub(touch.clientX);
+        }}
+        role="slider"
+        aria-label="Video progress"
+        aria-valuemin={0}
+        aria-valuemax={duration}
+        aria-valuenow={currentTime}
+      >
+        <div className="rt-player-scrub-track">
+          <div
+            className="rt-player-scrub-fill"
+            style={{ width: `${progress * 100}%` }}
           />
         </div>
       </div>

@@ -13,13 +13,16 @@ export type TopTimeRange =
 export interface FeedMedia {
   id: string;
   type: MediaType;
+  /** Preferred playback URL (HLS when available, else progressive MP4) */
   url: string;
   thumbnail: string;
   width: number;
   height: number;
   durationMs?: number;
-  /** Optional HLS playlist when MP4 fallback is weak */
+  /** HLS playlist — preferred for Reddit native video (includes audio) */
   hlsUrl?: string;
+  /** Progressive MP4 fallback for browsers / when HLS fails */
+  mp4Url?: string;
 }
 
 export interface FeedAuthor {

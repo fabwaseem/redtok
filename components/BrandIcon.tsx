@@ -17,52 +17,36 @@ export function BrandIcon({ size = 32, className }: Props) {
       <defs>
         <linearGradient
           id="rt-bg-ui"
-          x1="20"
-          y1="12"
-          x2="108"
-          y2="116"
+          x1="18"
+          y1="10"
+          x2="110"
+          y2="118"
           gradientUnits="userSpaceOnUse"
         >
-          <stop stopColor="#FF4500" />
-          <stop offset="1" stopColor="#FF8717" />
+          <stop stopColor="#FF6A2B" />
+          <stop offset="0.55" stopColor="#FF4500" />
+          <stop offset="1" stopColor="#D63A00" />
         </linearGradient>
         <linearGradient
           id="rt-shine-ui"
           x1="64"
-          y1="24"
+          y1="20"
           x2="64"
-          y2="104"
+          y2="108"
           gradientUnits="userSpaceOnUse"
         >
-          <stop stopColor="#FFFFFF" stopOpacity="0.28" />
+          <stop stopColor="#FFFFFF" stopOpacity="0.35" />
           <stop offset="1" stopOpacity="0" />
         </linearGradient>
       </defs>
-      <rect width="128" height="128" rx="28" fill="url(#rt-bg-ui)" />
-      <rect x="64" y="18" width="52" height="92" rx="26" fill="url(#rt-shine-ui)" />
-      <rect x="40" y="24" width="48" height="80" rx="14" fill="#FFFFFF" />
-      <rect x="48" y="34" width="32" height="42" rx="8" fill="#FFE8DE" />
-      <rect
-        x="48"
-        y="34"
-        width="32"
-        height="42"
-        rx="8"
-        fill="url(#rt-bg-ui)"
-        fillOpacity="0.28"
-      />
-      <circle cx="64" cy="55" r="11" fill="url(#rt-bg-ui)" />
-      <path d="M59.5 49.5v11l9.5-5.5-9.5-5.5z" fill="#FFFFFF" />
-      <rect x="52" y="84" width="24" height="3.5" rx="1.75" fill="#CBD5E1" />
-      <rect x="56" y="91" width="16" height="3" rx="1.5" fill="#E2E8F0" />
-      <path
-        d="M64 104v8M60.5 108.5 64 112l3.5-3.5"
-        stroke="#FFFFFF"
-        strokeWidth="2.2"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-        opacity="0.85"
-      />
+      <rect width="128" height="128" rx="30" fill="url(#rt-bg-ui)" />
+      <rect x="64" y="16" width="54" height="96" rx="28" fill="url(#rt-shine-ui)" />
+      <rect x="38" y="22" width="52" height="84" rx="16" fill="#FFFFFF" />
+      <rect x="47" y="32" width="34" height="44" rx="9" fill="#FFE4D6" />
+      <circle cx="64" cy="52" r="12" fill="url(#rt-bg-ui)" />
+      <path d="M59.2 46.8v10.4l9-5.2-9-5.2z" fill="#FFFFFF" />
+      <rect x="51" y="84" width="26" height="3.5" rx="1.75" fill="#D7D7DE" />
+      <rect x="55" y="92" width="18" height="3" rx="1.5" fill="#E8E8EE" />
     </svg>
   );
 }

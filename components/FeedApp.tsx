@@ -1,4 +1,4 @@
-import { X } from "@phosphor-icons/react";
+import { Fire, ClockCountdown, ChartLineUp, TrendUp, X } from "@phosphor-icons/react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { BrandIcon } from "@/components/BrandIcon";
 import { FeedSlide } from "@/components/FeedSlide";
@@ -17,8 +17,18 @@ import {
 } from "@/lib/feed-scroll";
 import { expandFeedItems } from "@/lib/feed-slides";
 import { isNsfwBlurEnabled } from "@/lib/settings";
-import type { FeedContext, FeedItem, FeedSort, TopTimeRange } from "@/lib/types";
+import type { FeedItem, FeedSort, TopTimeRange } from "@/lib/types";
 import "@/styles/feed.css";
+
+const SORT_META: Record<
+  (typeof SORT_OPTIONS)[number],
+  { label: string; Icon: typeof Fire }
+> = {
+  hot: { label: "Hot", Icon: Fire },
+  new: { label: "New", Icon: ClockCountdown },
+  top: { label: "Top", Icon: ChartLineUp },
+  rising: { label: "Rising", Icon: TrendUp },
+};
 
 interface Props {
   onClose: () => void;
@@ -374,13 +384,6 @@ export function FeedApp({ onClose }: Props) {
     return () => window.removeEventListener("keydown", onKey);
   }, [slides, activeIndex, onClose, scrollToSlide]);
 
-  const sortTabs = SORT_OPTIONS.map((option) => ({
-    id: option,
-    label: option[0].toUpperCase() + option.slice(1),
-    active: sort === option,
-    onSelect: () => setSort(option),
-  }));
-
   return (
     <div ref={shellRef} className="rt-shell">
       <header className="rt-header">
@@ -388,19 +391,29 @@ export function FeedApp({ onClose }: Props) {
           <BrandIcon size={24} className="rt-brand-icon" />
           <span className="rt-logo">Redtok</span>
           <span className="rt-query">{feedContextLabel(feedContext)}</span>
+        </div>
+
+        <div className="rt-header-right">
           <div className="rt-tabs" role="tablist" aria-label="Sort">
-            {sortTabs.map((tab) => (
-              <button
-                key={tab.id}
-                type="button"
-                role="tab"
-                aria-selected={tab.active}
-                className={`rt-tab${tab.active ? " active" : ""}`}
-                onClick={tab.onSelect}
-              >
-                {tab.label}
-              </button>
-            ))}
+            {SORT_OPTIONS.map((option) => {
+              const meta = SORT_META[option];
+              const Icon = meta.Icon;
+              const active = sort === option;
+              return (
+                <button
+                  key={option}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  className={`rt-tab${active ? " active" : ""}`}
+                  onClick={() => setSort(option)}
+                  title={meta.label}
+                >
+                  <Icon size={14} weight={active ? "fill" : "bold"} />
+                  <span className="rt-tab-label">{meta.label}</span>
+                </button>
+              );
+            })}
           </div>
           {sort === "top" && (
             <div className="rt-time-tabs" role="tablist" aria-label="Time range">
@@ -418,19 +431,19 @@ export function FeedApp({ onClose }: Props) {
               ))}
             </div>
           )}
+          <button
+            type="button"
+            className="rt-close"
+            onClick={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              onClose();
+            }}
+            aria-label="Close"
+          >
+            <X size={16} weight="bold" />
+          </button>
         </div>
-        <button
-          type="button"
-          className="rt-close"
-          onClick={(e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            onClose();
-          }}
-          aria-label="Close"
-        >
-          <X size={18} weight="bold" />
-        </button>
       </header>
 
       {loading && items.length === 0 ? (

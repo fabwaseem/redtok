@@ -1,34 +1,37 @@
 .popup {
   width: 360px;
-  padding: 18px 18px 16px;
-  font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
-  color: #f2f2f2;
-  background: #0b0b0b;
+  padding: 20px 18px 16px;
+  font-family: "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
+  color: #f5f5f7;
+  background:
+    radial-gradient(120% 90% at 0% 0%, rgba(255, 69, 0, 0.18), transparent 55%),
+    #0a0a0b;
 }
 
 .popup-header {
   display: flex;
   align-items: center;
   gap: 12px;
-  margin-bottom: 16px;
+  margin-bottom: 18px;
 }
 
 .popup h1 {
   margin: 0;
-  font-size: 20px;
+  font-size: 22px;
   font-weight: 800;
-  letter-spacing: -0.02em;
-  background: linear-gradient(135deg, #ff4500, #ff8717);
+  letter-spacing: -0.03em;
+  background: linear-gradient(135deg, #ffffff, #ffb089);
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
 }
 
 .tagline {
-  margin: 2px 0 0;
+  margin: 3px 0 0;
   font-size: 12px;
-  color: #8a8a8a;
+  color: #8b8b93;
   line-height: 1.35;
+  font-weight: 500;
 }
 
 .features {
@@ -37,7 +40,7 @@
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
 }
 
 .features li {
@@ -46,13 +49,17 @@
   gap: 10px;
   font-size: 13px;
   line-height: 1.4;
-  color: #ececec;
+  color: #ececf1;
+  padding: 10px 11px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid rgba(255, 255, 255, 0.05);
 }
 
 .features svg {
   flex-shrink: 0;
   margin-top: 1px;
-  color: #ff4500;
+  color: #ff6a2b;
 }
 
 .toggle {
@@ -60,11 +67,18 @@
   align-items: center;
   gap: 10px;
   font-size: 13px;
+  font-weight: 600;
   cursor: pointer;
   margin-bottom: 10px;
-  padding: 10px 12px;
+  padding: 11px 12px;
   border-radius: 12px;
-  background: rgba(255, 255, 255, 0.05);
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  transition: background 0.15s;
+}
+
+.toggle:hover {
+  background: rgba(255, 255, 255, 0.06);
 }
 
 .toggle input {
@@ -77,7 +91,7 @@
   display: flex;
   gap: 8px;
   align-items: flex-start;
-  padding: 10px 12px;
+  padding: 11px 12px;
   border-radius: 12px;
   background: rgba(255, 69, 0, 0.08);
   border: 1px solid rgba(255, 69, 0, 0.18);
@@ -87,7 +101,7 @@
 .privacy svg {
   flex-shrink: 0;
   margin-top: 1px;
-  color: #ff4500;
+  color: #ff6a2b;
 }
 
 .privacy p {
@@ -101,5 +115,6 @@
   margin: 12px 0 0;
   text-align: center;
   font-size: 11px;
-  color: #5c5c5c;
+  font-weight: 600;
+  color: #5c5c66;
 }

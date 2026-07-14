@@ -42,7 +42,14 @@ export function FeedSlide({
   onToggleFullscreen,
 }: Props) {
   const { item, media, mediaIndex, mediaCount } = entry;
-  const isVideo = media.type === "video" || media.type === "animated_gif";
+  const isGifFile =
+    media.type === "animated_gif" &&
+    /\.gif(\?|$)/i.test(media.url) &&
+    !media.hlsUrl &&
+    !media.mp4Url;
+  const isVideo =
+    !isGifFile &&
+    (media.type === "video" || media.type === "animated_gif");
   const [downloading, setDownloading] = useState(false);
   const [revealed, setRevealed] = useState(false);
 
@@ -57,7 +64,7 @@ export function FeedSlide({
       setDownloading(true);
       try {
         await downloadMedia(
-          media.url,
+          media.mp4Url || media.url,
           `${item.subreddit}-${item.id}-${mediaIndex + 1}`,
           media.type,
         );
@@ -67,7 +74,15 @@ export function FeedSlide({
         setDownloading(false);
       }
     },
-    [downloading, item.id, item.subreddit, media.url, media.type, mediaIndex],
+    [
+      downloading,
+      item.id,
+      item.subreddit,
+      media.url,
+      media.mp4Url,
+      media.type,
+      mediaIndex,
+    ],
   );
 
   const handleFullscreen = useCallback(
@@ -91,6 +106,8 @@ export function FeedSlide({
           {isVideo ? (
             <VideoPlayer
               src={media.url}
+              hlsUrl={media.hlsUrl}
+              mp4Url={media.mp4Url}
               poster={media.thumbnail}
               active={active && !shouldBlur}
               muted={muted}
