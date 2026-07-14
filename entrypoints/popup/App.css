@@ -1,0 +1,105 @@
+.popup {
+  width: 360px;
+  padding: 18px 18px 16px;
+  font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+  color: #f2f2f2;
+  background: #0b0b0b;
+}
+
+.popup-header {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.popup h1 {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  background: linear-gradient(135deg, #ff4500, #ff8717);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+.tagline {
+  margin: 2px 0 0;
+  font-size: 12px;
+  color: #8a8a8a;
+  line-height: 1.35;
+}
+
+.features {
+  list-style: none;
+  margin: 0 0 16px;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.features li {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  font-size: 13px;
+  line-height: 1.4;
+  color: #ececec;
+}
+
+.features svg {
+  flex-shrink: 0;
+  margin-top: 1px;
+  color: #ff4500;
+}
+
+.toggle {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+  cursor: pointer;
+  margin-bottom: 10px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.toggle input {
+  width: 16px;
+  height: 16px;
+  accent-color: #ff4500;
+}
+
+.privacy {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: rgba(255, 69, 0, 0.08);
+  border: 1px solid rgba(255, 69, 0, 0.18);
+  margin-top: 6px;
+}
+
+.privacy svg {
+  flex-shrink: 0;
+  margin-top: 1px;
+  color: #ff4500;
+}
+
+.privacy p {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.45;
+  color: #9ca3af;
+}
+
+.version {
+  margin: 12px 0 0;
+  text-align: center;
+  font-size: 11px;
+  color: #5c5c5c;
+}

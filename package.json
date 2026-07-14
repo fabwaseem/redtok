@@ -1,0 +1,44 @@
+{
+  "name": "redtok",
+  "displayName": "Redtok — TikTok-style Media Feed for Reddit",
+  "description": "Turn any Reddit page into a TikTok-style vertical media feed for photos, galleries, and videos.",
+  "version": "1.0.0",
+  "type": "module",
+  "author": "Waseem Anjum",
+  "license": "MIT",
+  "keywords": [
+    "browser-extension",
+    "chrome-extension",
+    "firefox-extension",
+    "reddit",
+    "tiktok",
+    "media-feed",
+    "vertical-feed"
+  ],
+  "scripts": {
+    "icons": "node scripts/generate-icons.mjs",
+    "dev": "wxt",
+    "dev:firefox": "wxt -b firefox --mv3",
+    "build": "npm run icons && wxt build",
+    "build:firefox": "npm run icons && wxt build -b firefox --mv3",
+    "build:all": "npm run icons && wxt build && wxt build -b firefox --mv3",
+    "zip": "npm run icons && wxt zip",
+    "zip:firefox": "npm run icons && wxt zip -b firefox --mv3",
+    "zip:all": "npm run icons && wxt zip && wxt zip -b firefox --mv3",
+    "compile": "tsc --noEmit",
+    "postinstall": "wxt prepare"
+  },
+  "dependencies": {
+    "@phosphor-icons/react": "^2.1.10",
+    "react": "^19.2.4",
+    "react-dom": "^19.2.4"
+  },
+  "devDependencies": {
+    "@types/react": "^19.2.14",
+    "@types/react-dom": "^19.2.3",
+    "@wxt-dev/module-react": "^1.1.5",
+    "sharp": "^0.34.5",
+    "typescript": "^5.9.3",
+    "wxt": "^0.20.27"
+  }
+}
