@@ -1,9 +1,8 @@
-import { Fire, ClockCountdown, ChartLineUp, TrendUp, X } from "@phosphor-icons/react";
+import { Fire, ClockCountdown, ChartLineUp, TrendUp, Sparkle, X } from "@phosphor-icons/react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { BrandIcon } from "@/components/BrandIcon";
 import { FeedSlide } from "@/components/FeedSlide";
 import { fetchFeedTimeline, parseFeedQuery, TimelineError } from "@/lib/api";
-import { loadFeedCache, saveFeedCache } from "@/lib/cache";
 import { DEFAULT_TOP_TIME, SORT_OPTIONS, TOP_TIME_OPTIONS, VIRTUAL_WINDOW } from "@/lib/constants";
 import {
   buildFeedCacheKey,
@@ -24,6 +23,7 @@ const SORT_META: Record<
   (typeof SORT_OPTIONS)[number],
   { label: string; Icon: typeof Fire }
 > = {
+  best: { label: "Best", Icon: Sparkle },
   hot: { label: "Hot", Icon: Fire },
   new: { label: "New", Icon: ClockCountdown },
   top: { label: "Top", Icon: ChartLineUp },
@@ -60,7 +60,6 @@ export function FeedApp({ onClose }: Props) {
   const [items, setItems] = useState<FeedItem[]>([]);
   const [cursor, setCursor] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
-  const [cacheReady, setCacheReady] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [activeIndex, setActiveIndex] = useState(0);
@@ -76,16 +75,6 @@ export function FeedApp({ onClose }: Props) {
   const seenIds = useRef(new Set<string>());
   const loadingRef = useRef(false);
   const activeIndexRef = useRef(0);
-  const saveTimerRef = useRef<number | null>(null);
-  const hydratedKeyRef = useRef<string | null>(null);
-  const stateRef = useRef({
-    items,
-    cursor,
-    hasMore,
-    activeIndex,
-    feedContext,
-  });
-  stateRef.current = { items, cursor, hasMore, activeIndex, feedContext };
   activeIndexRef.current = activeIndex;
 
   const slides = useMemo(() => expandFeedItems(items), [items]);
@@ -177,102 +166,25 @@ export function FeedApp({ onClose }: Props) {
 
   loadPageRef.current = loadPage;
 
-  // Hydrate from cache, then refresh
+  // Always fetch fresh when the feed context changes
   useEffect(() => {
-    if (hydratedKeyRef.current === cacheKey) return;
-
     let cancelled = false;
-    setCacheReady(false);
-    setLoading(true);
+    seenIds.current.clear();
+    setItems([]);
+    setCursor(null);
+    setActiveIndex(0);
+    setHasMore(true);
     setError(null);
 
     void (async () => {
-      const cached = await loadFeedCache(cacheKey);
+      await loadPageRef.current(null, false);
       if (cancelled) return;
-
-      seenIds.current.clear();
-      if (cached?.items.length) {
-        cached.items.forEach((item) => seenIds.current.add(item.id));
-        setItems(cached.items);
-        setCursor(cached.cursor);
-        setHasMore(cached.hasMore);
-        setActiveIndex(cached.activeIndex);
-        setLoading(false);
-      } else {
-        setItems([]);
-        setCursor(null);
-        setActiveIndex(0);
-        setHasMore(true);
-      }
-
-      hydratedKeyRef.current = cacheKey;
-      setCacheReady(true);
-
-      // Always refresh in background for freshness
-      if (!cached?.items.length) {
-        loadPageRef.current(null, false);
-      } else {
-        // Soft refresh without wiping UI
-        void (async () => {
-          try {
-            const page = await fetchFeedTimeline(
-              feedContextRef.current,
-              null,
-            );
-            if (cancelled) return;
-            seenIds.current.clear();
-            page.items.forEach((item) => seenIds.current.add(item.id));
-            setItems(page.items);
-            setCursor(page.bottomCursor);
-            setHasMore(!!page.bottomCursor);
-          } catch {
-            /* keep cache */
-          }
-        })();
-      }
     })();
 
     return () => {
       cancelled = true;
     };
   }, [cacheKey]);
-
-  // Persist cache
-  useEffect(() => {
-    if (!cacheReady || hydratedKeyRef.current !== cacheKey) return;
-    if (items.length === 0 && !error) return;
-
-    if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
-    saveTimerRef.current = window.setTimeout(() => {
-      const ctx = feedContextRef.current;
-      void saveFeedCache(cacheKey, {
-        context: ctx,
-        items: stateRef.current.items,
-        cursor: stateRef.current.cursor,
-        hasMore: stateRef.current.hasMore,
-        activeIndex: stateRef.current.activeIndex,
-      });
-    }, 400);
-
-    return () => {
-      if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
-    };
-  }, [items, cursor, hasMore, activeIndex, cacheKey, cacheReady, error]);
-
-  useEffect(() => {
-    return () => {
-      if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
-      const s = stateRef.current;
-      if (!s.items.length) return;
-      void saveFeedCache(buildFeedCacheKey(s.feedContext), {
-        context: s.feedContext,
-        items: s.items,
-        cursor: s.cursor,
-        hasMore: s.hasMore,
-        activeIndex: s.activeIndex,
-      });
-    };
-  }, []);
 
   useEffect(() => {
     if (

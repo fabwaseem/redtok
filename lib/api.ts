@@ -1,8 +1,15 @@
 import { PAGE_SIZE } from "./constants";
 import { getOAuthToken, hasRedditSession } from "./auth";
 import { parseFeedContext } from "./feed-page";
+import { scrapePagePostIds } from "./page-posts";
 import { parseListingResponse } from "./parser";
-import type { FeedContext, TimelinePage } from "./types";
+import {
+  fetchRedgifsById,
+  isRedgifsUrl,
+  isUsableRedgifsMp4,
+  redgifsMediaUrls,
+} from "./extension-media";
+import type { FeedContext, FeedItem, TimelinePage } from "./types";
 
 export class TimelineError extends Error {
   constructor(
@@ -19,11 +26,16 @@ export function parseFeedQuery(): FeedContext {
 }
 
 function buildListingPath(context: FeedContext): string {
-  const sort = context.sort === "best" ? "best" : context.sort;
+  const sort =
+    context.sort === "best" &&
+    (context.kind === "popular" || context.kind === "all")
+      ? "hot"
+      : context.sort;
 
   switch (context.kind) {
     case "home":
-      return sort === "best" ? `/.json` : `/${sort}.json`;
+      // Reddit web Best is /best/?feed=home — not /.json
+      return sort === "best" ? `/best.json` : `/${sort}.json`;
     case "popular":
       return `/r/popular/${sort}.json`;
     case "all":
@@ -31,7 +43,7 @@ function buildListingPath(context: FeedContext): string {
     case "subreddit":
       return `/r/${encodeURIComponent(context.name)}/${sort}.json`;
     case "multireddit":
-      return `/user/${encodeURIComponent(context.user)}/m/${encodeURIComponent(context.name)}/${sort}.json`;
+      return `/user/${encodeURIComponent(context.user)}/m/${encodeURIComponent(context.name)}/${sort === "best" ? "hot" : sort}.json`;
     case "user":
       return `/user/${encodeURIComponent(context.username)}/submitted.json`;
     case "search": {
@@ -40,7 +52,10 @@ function buildListingPath(context: FeedContext): string {
         : `/search.json`;
       const params = new URLSearchParams({
         q: context.query,
-        sort: context.sort === "rising" ? "relevance" : context.sort,
+        sort:
+          context.sort === "rising" || context.sort === "best"
+            ? "relevance"
+            : context.sort,
         restrict_sr: context.subreddit ? "on" : "off",
         type: "link",
       });
@@ -65,8 +80,15 @@ function listingUrl(context: FeedContext, after: string | null): string {
     raw_json: "1",
   };
   if (after) params.after = after;
+
+  // Match Reddit web: /best/?feed=home
+  if (context.kind === "home" && context.sort === "best") {
+    params.feed = "home";
+  }
+
   if (context.kind === "user") {
-    params.sort = context.sort === "rising" ? "new" : context.sort;
+    params.sort =
+      context.sort === "rising" || context.sort === "best" ? "new" : context.sort;
     if (context.time) params.t = context.time;
   } else if (context.sort === "top" && context.time && context.kind !== "search") {
     params.t = context.time;
@@ -85,7 +107,6 @@ async function fetchJson(url: string, init?: RequestInit): Promise<unknown> {
   }
   const contentType = response.headers.get("content-type") ?? "";
   if (!contentType.includes("json") && !contentType.includes("javascript")) {
-    // Sometimes HTML challenge pages sneak through
     const text = await response.text();
     try {
       return JSON.parse(text);
@@ -99,6 +120,96 @@ async function fetchJson(url: string, init?: RequestInit): Promise<unknown> {
   return response.json();
 }
 
+/** Upgrade RedGifs placeholders / derived thumbs to official HD/SD URLs. */
+async function enrichRedgifsItems(items: FeedItem[]): Promise<FeedItem[]> {
+  const needsWork = items.filter((item) =>
+    item.media.some(
+      (m) =>
+        m.redgifsId ||
+        isRedgifsUrl(m.url) ||
+        /thumbs\d*\.redgifs\.com/i.test(m.url),
+    ),
+  );
+  if (needsWork.length === 0) return items;
+
+  const uniqueIds = [
+    ...new Set(
+      needsWork.flatMap((item) =>
+        item.media
+          .map((m) => m.redgifsId)
+          .filter((id): id is string => Boolean(id)),
+      ),
+    ),
+  ];
+
+  const resolved = new Map<
+    string,
+    Awaited<ReturnType<typeof fetchRedgifsById>>
+  >();
+
+  await Promise.all(
+    uniqueIds.map(async (id) => {
+      const info = await fetchRedgifsById(id);
+      if (info) resolved.set(id.toLowerCase(), info);
+    }),
+  );
+
+  return items
+    .map((item) => ({
+      ...item,
+      media: item.media
+        .map((m) => {
+          const rawId = m.redgifsId;
+          const id = rawId?.toLowerCase();
+          if (!id || !rawId) {
+            if (isRedgifsUrl(m.url) && !/\.mp4(\?|$)/i.test(m.url)) {
+              return null;
+            }
+            return m;
+          }
+
+          const info = resolved.get(id);
+          if (!info) {
+            // Repair bad poster.mp4 stubs; drop bare watch pages
+            if (!isUsableRedgifsMp4(m.url)) {
+              if (isRedgifsUrl(m.url) && !/\.mp4(\?|$)/i.test(m.url)) {
+                return null;
+              }
+              const fallback = redgifsMediaUrls(rawId);
+              return {
+                ...m,
+                url: fallback.hd,
+                mp4Url: fallback.sd,
+                thumbnail: m.thumbnail || fallback.poster,
+              };
+            }
+            return m;
+          }
+
+          const hd =
+            (info.hd && isUsableRedgifsMp4(info.hd) ? info.hd : null) ||
+            (info.sd && isUsableRedgifsMp4(info.sd) ? info.sd : null);
+          const sd =
+            (info.sd && isUsableRedgifsMp4(info.sd) ? info.sd : null) || hd;
+          if (!hd) return m;
+
+          return {
+            ...m,
+            url: hd,
+            mp4Url: sd && sd !== hd ? sd : undefined,
+            thumbnail: info.poster ?? m.thumbnail,
+            width: info.width ?? m.width,
+            height: info.height ?? m.height,
+            durationMs: info.durationMs ?? m.durationMs,
+            hlsUrl: undefined,
+            redgifsId: info.id || rawId,
+          };
+        })
+        .filter((m): m is NonNullable<typeof m> => Boolean(m?.url)),
+    }))
+    .filter((item) => item.media.length > 0);
+}
+
 async function fetchViaSiteJson(
   context: FeedContext,
   after: string | null,
@@ -106,7 +217,7 @@ async function fetchViaSiteJson(
   const path = listingUrl(context, after);
   const url = `https://www.reddit.com${path}`;
 
-  return parseListingResponse(
+  const page = parseListingResponse(
     await fetchJson(url, {
       method: "GET",
       credentials: "include",
@@ -115,6 +226,58 @@ async function fetchViaSiteJson(
       },
     }),
   );
+  return {
+    ...page,
+    items: await enrichRedgifsItems(page.items),
+  };
+}
+
+async function fetchPostsByIds(ids: string[]): Promise<FeedItem[]> {
+  if (ids.length === 0) return [];
+
+  const names = ids.map((id) => `t3_${id}`).join(",");
+  const path = withQuery("/by_id/" + names + ".json", {
+    raw_json: "1",
+  });
+
+  try {
+    const page = parseListingResponse(
+      await fetchJson(`https://www.reddit.com${path}`, {
+        method: "GET",
+        credentials: "include",
+        headers: { Accept: "application/json" },
+      }),
+    );
+    const byId = new Map(page.items.map((item) => [item.id, item]));
+    // Preserve page order; skip non-media posts silently
+    return ids
+      .map((id) => byId.get(id))
+      .filter((item): item is FeedItem => Boolean(item));
+  } catch {
+    return [];
+  }
+}
+
+async function withPageSeed(
+  context: FeedContext,
+  after: string | null,
+  page: TimelinePage,
+): Promise<TimelinePage> {
+  // Only seed the first page so on-screen Reddit posts lead the feed
+  if (after) return page;
+
+  const pageIds = scrapePagePostIds(PAGE_SIZE);
+  if (pageIds.length === 0) return page;
+
+  const seeded = await enrichRedgifsItems(await fetchPostsByIds(pageIds));
+  if (seeded.length === 0) return page;
+
+  const seen = new Set(seeded.map((item) => item.id));
+  const rest = page.items.filter((item) => !seen.has(item.id));
+  return {
+    items: [...seeded, ...rest],
+    bottomCursor: page.bottomCursor,
+  };
 }
 
 async function fetchViaOAuth(
@@ -129,7 +292,7 @@ async function fetchViaOAuth(
   const path = listingUrl(context, after);
   const url = `https://oauth.reddit.com${path}`;
 
-  return parseListingResponse(
+  const page = parseListingResponse(
     await fetchJson(url, {
       method: "GET",
       credentials: "omit",
@@ -139,12 +302,12 @@ async function fetchViaOAuth(
       },
     }),
   );
+  return {
+    ...page,
+    items: await enrichRedgifsItems(page.items),
+  };
 }
 
-/**
- * Chain pages until we accumulate media items or run out of cursors.
- * Listings often mix text posts; auto-skip empty media pages.
- */
 async function fetchMediaAwarePage(
   context: FeedContext,
   startCursor: string | null,
@@ -177,13 +340,15 @@ export async function fetchFeedTimeline(
   const errors: string[] = [];
 
   try {
-    return await fetchMediaAwarePage(context, after, fetchViaSiteJson);
+    const page = await fetchMediaAwarePage(context, after, fetchViaSiteJson);
+    return await withPageSeed(context, after, page);
   } catch (err) {
     errors.push(err instanceof Error ? err.message : "Site JSON failed");
   }
 
   try {
-    return await fetchMediaAwarePage(context, after, fetchViaOAuth);
+    const page = await fetchMediaAwarePage(context, after, fetchViaOAuth);
+    return await withPageSeed(context, after, page);
   } catch (err) {
     errors.push(err instanceof Error ? err.message : "OAuth failed");
   }

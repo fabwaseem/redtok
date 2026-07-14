@@ -1,4 +1,11 @@
 import type { FeedMedia, MediaType } from "./types";
+import {
+  extractRedgifsId,
+  isRedgifsUrl,
+  isUsableRedgifsMp4,
+  mp4FromRedgifsThumbnail,
+  redgifsMediaUrls,
+} from "./redgifs";
 
 function htmlDecode(url: string): string {
   return url
@@ -154,18 +161,14 @@ function extractVredditId(url: string | null | undefined): string | null {
   }
 }
 
-/** Build preferred playable URLs for a v.redd.it asset. */
 function buildVredditCandidates(id: string): {
   mp4: string;
   hls: string;
-  dash: string;
 } {
   const base = `https://v.redd.it/${id}`;
   return {
-    // Progressive MP4 fallback (video track; plays in <video> without HLS)
     mp4: `${base}/DASH_720.mp4?source=fallback`,
     hls: `${base}/HLSPlaylist.m3u8`,
-    dash: `${base}/DASHPlaylist.mpd`,
   };
 }
 
@@ -198,7 +201,6 @@ function readRedditVideo(
   let fallback = cleanUrl(video.fallback_url);
   const hls = cleanUrl(video.hls_url);
 
-  // Prefer progressive mp4; derive one from hls/dash base when missing
   if (!fallback || isHlsUrl(fallback)) {
     const fromHls = hls?.replace(/\/HLSPlaylist\.m3u8.*$/i, "");
     const fromDash = cleanUrl(video.dash_url)?.replace(
@@ -232,6 +234,97 @@ function redditVideo(post: Record<string, unknown>): RedditVideoInfo | null {
   );
 }
 
+function oembedThumbnail(post: Record<string, unknown>): string | null {
+  const media =
+    (post.secure_media as Record<string, unknown> | null) ??
+    (post.media as Record<string, unknown> | null);
+  const oembed = media?.oembed as { thumbnail_url?: string } | undefined;
+  return cleanUrl(oembed?.thumbnail_url);
+}
+
+function oembedProvider(post: Record<string, unknown>): string {
+  const media =
+    (post.secure_media as Record<string, unknown> | null) ??
+    (post.media as Record<string, unknown> | null);
+  const type = String(media?.type ?? "").toLowerCase();
+  const oembed = media?.oembed as
+    | { provider_name?: string; provider_url?: string }
+    | undefined;
+  return `${type} ${oembed?.provider_name ?? ""} ${oembed?.provider_url ?? ""}`.toLowerCase();
+}
+
+function isRedgifsPost(post: Record<string, unknown>, postUrl: string): boolean {
+  if (isRedgifsUrl(postUrl)) return true;
+  const provider = oembedProvider(post);
+  return provider.includes("redgif") || provider.includes("gifdeliverynetwork");
+}
+
+function redgifsMedia(
+  post: Record<string, unknown>,
+  postId: string,
+  postUrl: string,
+  preview: { url: string | null; width: number; height: number },
+): FeedMedia[] {
+  const thumb = oembedThumbnail(post) ?? preview.url ?? null;
+  const id =
+    extractRedgifsId(postUrl) ?? (thumb ? extractRedgifsId(thumb) : null);
+
+  if (id) {
+    const fromThumb = thumb ? mp4FromRedgifsThumbnail(thumb) : null;
+    const urls = redgifsMediaUrls(id);
+    const hd =
+      (fromThumb?.hd && isUsableRedgifsMp4(fromThumb.hd) ? fromThumb.hd : null) ||
+      urls.hd;
+    const sd =
+      (fromThumb?.sd && isUsableRedgifsMp4(fromThumb.sd) ? fromThumb.sd : null) ||
+      urls.sd;
+    const poster =
+      fromThumb?.poster || preview.url || thumb || urls.poster;
+
+    return [
+      mediaEntry(
+        `${postId}-redgifs`,
+        "video",
+        hd,
+        poster,
+        preview.width,
+        preview.height,
+        {
+          mp4Url: sd !== hd ? sd : undefined,
+          redgifsId: id,
+        },
+      ),
+    ];
+  }
+
+  if (thumb) {
+    const derived = mp4FromRedgifsThumbnail(thumb);
+    const mp4 = derived.hd && isUsableRedgifsMp4(derived.hd) ? derived.hd : null;
+    if (mp4) {
+      return [
+        mediaEntry(
+          `${postId}-redgifs`,
+          "video",
+          mp4,
+          derived.poster || preview.url || thumb,
+          preview.width,
+          preview.height,
+          {
+            mp4Url:
+              derived.sd &&
+              derived.sd !== mp4 &&
+              isUsableRedgifsMp4(derived.sd)
+                ? derived.sd
+                : undefined,
+          },
+        ),
+      ];
+    }
+  }
+
+  return [];
+}
+
 function galleryMedia(post: Record<string, unknown>): FeedMedia[] {
   if (!post.is_gallery && !post.gallery_data) return [];
 
@@ -261,9 +354,9 @@ function galleryMedia(post: Record<string, unknown>): FeedMedia[] {
   const results: FeedMedia[] = [];
 
   for (const item of gallery.items) {
-    const id = item.media_id;
-    if (!id) continue;
-    const meta = metadata[id];
+    const mid = item.media_id;
+    if (!mid) continue;
+    const meta = metadata[mid];
     if (!meta || meta.status === "failed") continue;
 
     const thumb =
@@ -276,7 +369,7 @@ function galleryMedia(post: Record<string, unknown>): FeedMedia[] {
       if (!url) continue;
       results.push(
         mediaEntry(
-          id,
+          mid,
           mp4 ? "animated_gif" : isGifUrl(url) ? "animated_gif" : "photo",
           url,
           thumb || url,
@@ -290,14 +383,7 @@ function galleryMedia(post: Record<string, unknown>): FeedMedia[] {
     const url = cleanUrl(meta.s?.u);
     if (!url) continue;
     results.push(
-      mediaEntry(
-        id,
-        "photo",
-        url,
-        thumb || url,
-        meta.s?.x ?? 0,
-        meta.s?.y ?? 0,
-      ),
+      mediaEntry(mid, "photo", url, thumb || url, meta.s?.x ?? 0, meta.s?.y ?? 0),
     );
   }
 
@@ -311,7 +397,6 @@ function toVideoMedia(
 ): FeedMedia {
   const mp4 = video.fallback ?? undefined;
   const hls = video.hls && !video.isGif ? video.hls : undefined;
-  // Store a progressive URL as `url` (download / last-resort). Player prefers HLS.
   const primary = mp4 ?? hls ?? "";
 
   return mediaEntry(
@@ -349,13 +434,17 @@ export function extractPostMedia(raw: Record<string, unknown>): FeedMedia[] {
   const postId = String(post.id ?? "media");
   const postUrl = String(post.url ?? "");
 
+  // Prefer real RedGifs sources over Reddit's muted preview mirrors
+  if (isRedgifsPost(post, postUrl)) {
+    const rg = redgifsMedia(post, postId, postUrl, preview);
+    if (rg.length > 0) return rg;
+  }
+
   if (video?.fallback || video?.hls) {
     return [toVideoMedia(postId, video, preview.url ?? "")];
   }
 
-  // Bare v.redd.it link or hosted:video without media blob
   const vId = extractVredditId(postUrl);
-
   if (vId || post.is_video) {
     const id = vId ?? extractVredditId(postUrl);
     if (id) {
@@ -410,7 +499,9 @@ export function extractPostMedia(raw: Record<string, unknown>): FeedMedia[] {
 
   if (
     preview.url &&
-    (post.post_hint === "image" || post.post_hint === "link")
+    (post.post_hint === "image" ||
+      post.post_hint === "link" ||
+      post.post_hint === "rich:video")
   ) {
     return [
       mediaEntry(

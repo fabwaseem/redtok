@@ -1,11 +1,11 @@
 export const PAGE_SIZE = 40;
-export const CACHE_TTL_MS = 1000 * 60 * 30;
 export const VIRTUAL_WINDOW = 2;
 
-export const DEFAULT_SORT = "hot" as const;
+/** Home default on Reddit is Best; other surfaces fall back via feed-page. */
+export const DEFAULT_SORT = "best" as const;
 export const DEFAULT_TOP_TIME = "day" as const;
 
-export const SORT_OPTIONS = ["hot", "new", "top", "rising"] as const;
+export const SORT_OPTIONS = ["best", "hot", "new", "top", "rising"] as const;
 
 export const TOP_TIME_OPTIONS = [
   { id: "hour", label: "Hour" },

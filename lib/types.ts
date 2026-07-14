@@ -23,6 +23,8 @@ export interface FeedMedia {
   hlsUrl?: string;
   /** Progressive MP4 fallback for browsers / when HLS fails */
   mp4Url?: string;
+  /** RedGifs id for API HD resolution */
+  redgifsId?: string;
 }
 
 export interface FeedAuthor {

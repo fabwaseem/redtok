@@ -26,6 +26,7 @@ export default defineConfig({
       "*://i.giphy.com/*",
       "*://*.gfycat.com/*",
       "*://*.redgifs.com/*",
+      "*://api.redgifs.com/*",
     ],
     action: {
       default_title: "Redtok — Reddit Media Feed",

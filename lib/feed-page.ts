@@ -50,12 +50,101 @@ function asTime(value: string | null | undefined): TopTimeRange | undefined {
   return TIMES.has(lower) ? lower : undefined;
 }
 
-function sortFromPathOrQuery(
+/** Reddit home defaults to Best; most other listings default to Hot. */
+function defaultSortForKind(kind: FeedContext["kind"]): FeedSort {
+  switch (kind) {
+    case "home":
+      return "best";
+    case "user":
+      return "new";
+    default:
+      return "hot";
+  }
+}
+
+/**
+ * Read the active Reddit sort from the page UI when the URL omits it
+ * (e.g. home `/` showing Best).
+ */
+export function detectPageSort(): FeedSort | null {
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const fromQuery = params.get("sort");
+    if (fromQuery) {
+      const lower = fromQuery.toLowerCase() as FeedSort;
+      if (SORTS.has(lower)) return lower;
+    }
+
+    const pathSort = window.location.pathname.match(
+      /\/(hot|new|top|rising|best)(?:\/|$|\?)/i,
+    )?.[1];
+    if (pathSort) return pathSort.toLowerCase() as FeedSort;
+
+    const selected = document.querySelector(
+      '[role="menuitemradio"][aria-checked="true"], [role="menuitem"][aria-checked="true"], [role="option"][aria-selected="true"]',
+    );
+    const selectedLabel = selected?.textContent?.replace(/\s+/g, " ").trim().toLowerCase();
+    if (selectedLabel) {
+      const word = selectedLabel.match(/\b(best|hot|new|top|rising)\b/)?.[1];
+      if (word) return word as FeedSort;
+    }
+
+    const triggerSelectors = [
+      "shreddit-sort-dropdown button",
+      "shreddit-sort-dropdown",
+      '[aria-label*="Sort by" i]',
+      '[aria-label*="Sort" i] button',
+      "faceplate-dropdown-menu button",
+      "#search-sort-select",
+      'button[name="sort"]',
+    ];
+
+    for (const sel of triggerSelectors) {
+      const nodes = document.querySelectorAll(sel);
+      for (const el of nodes) {
+        const text = (el.textContent || el.getAttribute("aria-label") || "")
+          .replace(/\s+/g, " ")
+          .trim()
+          .toLowerCase();
+        const word = text.match(/\b(best|hot|new|top|rising)\b/)?.[1];
+        if (word) return word as FeedSort;
+      }
+    }
+
+    // Sort chip: button whose visible label is exactly a sort name
+    for (const el of document.querySelectorAll("button")) {
+      const text = el.textContent?.replace(/\s+/g, " ").trim().toLowerCase();
+      if (text && SORTS.has(text as FeedSort)) {
+        const inHeader =
+          el.closest("header, nav, shreddit-app, faceplate-tracker") != null ||
+          el.closest('[data-testid*="sort" i]') != null;
+        if (inHeader || el.querySelector("svg")) return text as FeedSort;
+      }
+    }
+  } catch {
+    /* ignore DOM read errors */
+  }
+  return null;
+}
+
+function resolveSort(
+  kind: FeedContext["kind"],
   pathSort: string | undefined,
   params: URLSearchParams,
-  fallback: FeedSort = DEFAULT_SORT,
 ): { sort: FeedSort; time?: TopTimeRange } {
-  const sort = asSort(pathSort ?? params.get("sort"), fallback);
+  const fallback = defaultSortForKind(kind);
+  const fromPathOrQuery = pathSort ?? params.get("sort") ?? undefined;
+
+  // Prefer explicit URL sort; otherwise match the Reddit UI chip / Best default.
+  let sort: FeedSort;
+  if (fromPathOrQuery) {
+    sort = asSort(fromPathOrQuery, fallback);
+  } else if (typeof document !== "undefined") {
+    sort = detectPageSort() ?? fallback;
+  } else {
+    sort = fallback;
+  }
+
   const time =
     sort === "top"
       ? asTime(params.get("t")) ?? DEFAULT_TOP_TIME
@@ -68,7 +157,7 @@ function parseSearch(pathname: string, params: URLSearchParams): FeedContext | n
   if (!q) return null;
 
   const subMatch = pathname.match(/^\/r\/([^/]+)\/search\/?$/i);
-  const { sort, time } = sortFromPathOrQuery(params.get("sort") ?? undefined, params, "hot");
+  const { sort, time } = resolveSort("search", params.get("sort") ?? undefined, params);
 
   return {
     kind: "search",
@@ -80,13 +169,14 @@ function parseSearch(pathname: string, params: URLSearchParams): FeedContext | n
 }
 
 function parseSubreddit(pathname: string, params: URLSearchParams): FeedContext | null {
-  // /r/sub, /r/sub/hot|new|top|rising|best, /r/a+b, comments → parent sub
   const comments = pathname.match(/^\/r\/([^/]+)\/comments\//i);
   if (comments?.[1]) {
+    const { sort, time } = resolveSort("subreddit", undefined, params);
     return {
       kind: "subreddit",
       name: decodeURIComponent(comments[1]),
-      sort: DEFAULT_SORT,
+      sort,
+      time,
     };
   }
 
@@ -97,22 +187,21 @@ function parseSubreddit(pathname: string, params: URLSearchParams): FeedContext 
 
   const name = decodeURIComponent(match[1]);
   if (name.toLowerCase() === "popular" || name.toLowerCase() === "all") {
-    const { sort, time } = sortFromPathOrQuery(match[2], params);
-    return {
-      kind: name.toLowerCase() as "popular" | "all",
-      sort,
-      time,
-    };
+    const kind = name.toLowerCase() as "popular" | "all";
+    const { sort, time } = resolveSort(kind, match[2], params);
+    return { kind, sort, time };
   }
 
-  const { sort, time } = sortFromPathOrQuery(match[2], params);
+  const { sort, time } = resolveSort("subreddit", match[2], params);
   return { kind: "subreddit", name, sort, time };
 }
 
 function parseUser(pathname: string, params: URLSearchParams): FeedContext | null {
-  const multi = pathname.match(/^\/user\/([^/]+)\/m\/([^/]+)(?:\/(hot|new|top|rising))?\/?$/i);
+  const multi = pathname.match(
+    /^\/user\/([^/]+)\/m\/([^/]+)(?:\/(hot|new|top|rising|best))?\/?$/i,
+  );
   if (multi?.[1] && multi[2]) {
-    const { sort, time } = sortFromPathOrQuery(multi[3], params);
+    const { sort, time } = resolveSort("multireddit", multi[3], params);
     return {
       kind: "multireddit",
       user: decodeURIComponent(multi[1]),
@@ -123,14 +212,18 @@ function parseUser(pathname: string, params: URLSearchParams): FeedContext | nul
   }
 
   const user = pathname.match(
-    /^\/(?:user|u)\/([^/]+)(?:\/(submitted|posts|comments|overview|saved|upvoted|downvoted|hidden|gilded))?(?:\/(hot|new|top|rising))?\/?$/i,
+    /^\/(?:user|u)\/([^/]+)(?:\/(submitted|posts|comments|overview|saved|upvoted|downvoted|hidden|gilded))?(?:\/(hot|new|top|rising|best))?\/?$/i,
   );
   if (!user?.[1]) return null;
 
   const username = decodeURIComponent(user[1]);
   if (username === "me") return null;
 
-  const { sort, time } = sortFromPathOrQuery(user[3] ?? params.get("sort") ?? undefined, params, "new");
+  const { sort, time } = resolveSort(
+    "user",
+    user[3] ?? params.get("sort") ?? undefined,
+    params,
+  );
   return { kind: "user", username, sort, time };
 }
 
@@ -138,22 +231,33 @@ function parseHome(pathname: string, params: URLSearchParams): FeedContext | nul
   if (
     pathname === "/" ||
     pathname === "/home" ||
+    pathname === "/best" ||
+    pathname === "/best/" ||
     /^\/(hot|new|top|rising|best)\/?$/i.test(pathname)
   ) {
     const pathSort = pathname.match(/^\/(hot|new|top|rising|best)\/?$/i)?.[1];
-    const { sort, time } = sortFromPathOrQuery(pathSort, params);
+    // Reddit navigates Best to /best/?feed=home
+    const forcedBest =
+      params.get("feed") === "home" && (!pathSort || pathSort === "best")
+        ? "best"
+        : undefined;
+    const { sort, time } = resolveSort(
+      "home",
+      forcedBest ?? pathSort,
+      params,
+    );
     return { kind: "home", sort, time };
   }
 
   if (/^\/r\/?(popular)(?:\/(hot|new|top|rising|best))?\/?$/i.test(pathname)) {
     const m = pathname.match(/^\/r\/?popular(?:\/(hot|new|top|rising|best))?\/?$/i);
-    const { sort, time } = sortFromPathOrQuery(m?.[1], params);
+    const { sort, time } = resolveSort("popular", m?.[1], params);
     return { kind: "popular", sort, time };
   }
 
   if (/^\/r\/?all(?:\/(hot|new|top|rising|best))?\/?$/i.test(pathname)) {
     const m = pathname.match(/^\/r\/?all(?:\/(hot|new|top|rising|best))?\/?$/i);
-    const { sort, time } = sortFromPathOrQuery(m?.[1], params);
+    const { sort, time } = resolveSort("all", m?.[1], params);
     return { kind: "all", sort, time };
   }
 
@@ -162,7 +266,7 @@ function parseHome(pathname: string, params: URLSearchParams): FeedContext | nul
 
 /**
  * Resolve a feed context for the current Reddit URL.
- * Always returns a usable context — unknown pages fall back to home hot.
+ * Always returns a usable context — unknown pages fall back to home best.
  */
 export function parseFeedContext(
   url: string | URL = window.location.href,

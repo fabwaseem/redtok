@@ -1,21 +1,29 @@
-import { useCallback, useEffect, useRef, useState, type MouseEvent } from "react";
 import {
-  FastForward,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type MouseEvent,
+  type PointerEvent as ReactPointerEvent,
+} from "react";
+import {
   Pause,
   Play,
-  Rewind,
   SpeakerHigh,
   SpeakerLow,
   SpeakerSlash,
 } from "@phosphor-icons/react";
 import Hls from "hls.js";
+import {
+  fetchMediaBlobViaExtension,
+  shouldProxyMediaAsBlob,
+} from "@/lib/extension-media";
 import { formatVideoTime } from "./format";
 
+const CONTROLS_HIDE_MS = 2400;
 const SEEK_STEP = 10;
-const CONTROLS_HIDE_MS = 3000;
-const ICON_SM = 20;
-const ICON_LG = 48;
-const ICON_XL = 64;
+const ICON = 22;
+const ICON_CENTER = 56;
 
 interface Props {
   src: string;
@@ -27,10 +35,28 @@ interface Props {
   volume: number;
   onMutedChange: (muted: boolean) => void;
   onVolumeChange: (volume: number) => void;
+  /** true = player dock up / meta hidden; false = meta up / dock hidden */
+  onControlsVisibleChange?: (visible: boolean) => void;
 }
 
 function isHls(url: string): boolean {
   return /\.m3u8(\?|$)/i.test(url);
+}
+
+function pickInitialSrc(src: string, hlsUrl?: string, mp4Url?: string): string {
+  if (hlsUrl && isHls(hlsUrl)) return hlsUrl;
+  if (
+    src &&
+    !/redgifs\.com\/(?:watch|ifr)\//i.test(src) &&
+    !/-(?:poster|thumbnail|thumb)\.mp4(\?|$)/i.test(src)
+  ) {
+    return src;
+  }
+  if (mp4Url && !/-(?:poster|thumbnail|thumb)\.mp4(\?|$)/i.test(mp4Url)) {
+    return mp4Url;
+  }
+  if (mp4Url) return mp4Url;
+  return src;
 }
 
 export function VideoPlayer({
@@ -43,32 +69,29 @@ export function VideoPlayer({
   volume,
   onMutedChange,
   onVolumeChange,
+  onControlsVisibleChange,
 }: Props) {
   const videoRef = useRef<HTMLVideoElement>(null);
-  const progressRef = useRef<HTMLDivElement>(null);
+  const scrubRef = useRef<HTMLDivElement>(null);
   const hlsRef = useRef<Hls | null>(null);
   const hideTimerRef = useRef<number | null>(null);
-  const overlayTimerRef = useRef<number | null>(null);
   const triedFallbackRef = useRef(false);
+  const scrubbingRef = useRef(false);
+  const blobUrlRef = useRef<string | null>(null);
+  const remoteSrcRef = useRef<string>("");
 
+  const [activeSrc, setActiveSrc] = useState("");
   const [playing, setPlaying] = useState(false);
   const [buffering, setBuffering] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
-  const [controlsVisible, setControlsVisible] = useState(true);
-  const [overlayIcon, setOverlayIcon] = useState<"play" | "pause" | null>(null);
-  const [skipHint, setSkipHint] = useState<"back" | "forward" | null>(null);
-  const [volumeOpen, setVolumeOpen] = useState(false);
-  const [activeSrc, setActiveSrc] = useState(src);
+  const [controlsVisible, setControlsVisible] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const [volOpen, setVolOpen] = useState(false);
+  const [loadToken, setLoadToken] = useState(0);
 
   const progress = duration > 0 ? Math.min(1, currentTime / duration) : 0;
   const effectiveMuted = muted || volume === 0;
-
-  useEffect(() => {
-    // Prefer HLS when available (includes audio). Fall back to progressive.
-    setActiveSrc(hlsUrl || src);
-    triedFallbackRef.current = false;
-  }, [src, hlsUrl]);
 
   const destroyHls = useCallback(() => {
     if (hlsRef.current) {
@@ -77,162 +100,183 @@ export function VideoPlayer({
     }
   }, []);
 
-  const attachSource = useCallback(
-    (url: string) => {
-      const video = videoRef.current;
-      if (!video || !url) return;
+  const setChrome = useCallback(
+    (visible: boolean) => {
+      setControlsVisible(visible);
+      onControlsVisibleChange?.(visible);
+    },
+    [onControlsVisibleChange],
+  );
 
-      destroyHls();
+  const bumpControls = useCallback(() => {
+    setChrome(true);
+    if (hideTimerRef.current) window.clearTimeout(hideTimerRef.current);
+    hideTimerRef.current = window.setTimeout(() => {
+      if (scrubbingRef.current) return;
+      setChrome(false);
+    }, CONTROLS_HIDE_MS);
+  }, [setChrome]);
 
-      const useHls = isHls(url);
-      if (useHls && Hls.isSupported()) {
-        const hls = new Hls({
-          enableWorker: true,
-          lowLatencyMode: false,
-          maxBufferLength: 30,
-        });
-        hlsRef.current = hls;
-        hls.loadSource(url);
-        hls.attachMedia(video);
-        hls.on(Hls.Events.MANIFEST_PARSED, () => {
-          if (active) {
-            video.play().catch(() => setPlaying(false));
-          }
-        });
-        hls.on(Hls.Events.ERROR, (_event, data) => {
-          if (!data.fatal) return;
-          const fallback = mp4Url && mp4Url !== url ? mp4Url : null;
-          if (fallback && !triedFallbackRef.current) {
+  useEffect(() => {
+    let cancelled = false;
+    const preferred = pickInitialSrc(src, hlsUrl, mp4Url);
+    triedFallbackRef.current = false;
+    setFailed(false);
+    setCurrentTime(0);
+    setDuration(0);
+    setBuffering(true);
+
+    const revokeBlob = () => {
+      if (blobUrlRef.current) {
+        URL.revokeObjectURL(blobUrlRef.current);
+        blobUrlRef.current = null;
+      }
+    };
+
+    void (async () => {
+      revokeBlob();
+      remoteSrcRef.current = preferred;
+
+      if (!preferred) {
+        if (!cancelled) {
+          setActiveSrc("");
+          setBuffering(false);
+          setFailed(true);
+        }
+        return;
+      }
+
+      // Reddit CSP blocks media.redgifs.com — fetch via background → blob:
+      if (shouldProxyMediaAsBlob(preferred) && !preferred.startsWith("blob:")) {
+        const blobUrl = await fetchMediaBlobViaExtension(preferred);
+        if (cancelled) {
+          if (blobUrl) URL.revokeObjectURL(blobUrl);
+          return;
+        }
+        if (!blobUrl) {
+          // Try SD / alternate mp4
+          const alt =
+            mp4Url && mp4Url !== preferred
+              ? mp4Url
+              : src && src !== preferred
+                ? src
+                : null;
+          if (alt && shouldProxyMediaAsBlob(alt) && !triedFallbackRef.current) {
             triedFallbackRef.current = true;
-            destroyHls();
-            setActiveSrc(fallback);
-            return;
+            const altBlob = await fetchMediaBlobViaExtension(alt);
+            if (cancelled) {
+              if (altBlob) URL.revokeObjectURL(altBlob);
+              return;
+            }
+            if (altBlob) {
+              blobUrlRef.current = altBlob;
+              remoteSrcRef.current = alt;
+              setActiveSrc(altBlob);
+              setBuffering(false);
+              return;
+            }
           }
-          hls.destroy();
-          hlsRef.current = null;
-        });
+          setActiveSrc("");
+          setBuffering(false);
+          setFailed(true);
+          return;
+        }
+        blobUrlRef.current = blobUrl;
+        setActiveSrc(blobUrl);
+        setBuffering(false);
         return;
       }
 
-      if (useHls && video.canPlayType("application/vnd.apple.mpegurl")) {
-        video.src = url;
-        return;
-      }
+      setActiveSrc(preferred);
+      setBuffering(false);
+    })();
 
-      // Progressive MP4 / direct file
-      video.src = useHls && mp4Url ? mp4Url : url;
-    },
-    [active, destroyHls, mp4Url],
-  );
+    return () => {
+      cancelled = true;
+      revokeBlob();
+    };
+  }, [src, hlsUrl, mp4Url, loadToken]);
 
   useEffect(() => {
-    attachSource(activeSrc);
+    const video = videoRef.current;
+    if (!video || !activeSrc) return;
+
+    destroyHls();
+    setFailed(false);
+
+    if (isHls(activeSrc) && Hls.isSupported()) {
+      const hls = new Hls({
+        enableWorker: true,
+        lowLatencyMode: false,
+        maxBufferLength: 30,
+      });
+      hlsRef.current = hls;
+      hls.loadSource(activeSrc);
+      hls.attachMedia(video);
+      hls.on(Hls.Events.MANIFEST_PARSED, () => {
+        if (active) video.play().catch(() => undefined);
+      });
+      hls.on(Hls.Events.ERROR, (_e, data) => {
+        if (!data.fatal) return;
+        const fallback =
+          mp4Url && mp4Url !== remoteSrcRef.current
+            ? mp4Url
+            : src && src !== remoteSrcRef.current && !isHls(src)
+              ? src
+              : null;
+        if (fallback && !triedFallbackRef.current) {
+          triedFallbackRef.current = true;
+          destroyHls();
+          // Trigger remount path via preferred src change isn't available;
+          // resolve fallback blob if needed
+          void (async () => {
+            if (shouldProxyMediaAsBlob(fallback)) {
+              const blobUrl = await fetchMediaBlobViaExtension(fallback);
+              if (blobUrl) {
+                if (blobUrlRef.current) URL.revokeObjectURL(blobUrlRef.current);
+                blobUrlRef.current = blobUrl;
+                remoteSrcRef.current = fallback;
+                setActiveSrc(blobUrl);
+                return;
+              }
+            }
+            remoteSrcRef.current = fallback;
+            setActiveSrc(fallback);
+          })();
+          return;
+        }
+        setFailed(true);
+        destroyHls();
+      });
+      return () => destroyHls();
+    }
+
+    video.src = activeSrc;
+
     return () => destroyHls();
-  }, [activeSrc, attachSource, destroyHls]);
-
-  const showControls = useCallback(
-    (autoHide = true) => {
-      setControlsVisible(true);
-      if (hideTimerRef.current) window.clearTimeout(hideTimerRef.current);
-      if (autoHide && playing) {
-        hideTimerRef.current = window.setTimeout(() => {
-          setControlsVisible(false);
-        }, CONTROLS_HIDE_MS);
-      }
-    },
-    [playing],
-  );
-
-  const flashOverlay = useCallback((icon: "play" | "pause") => {
-    setOverlayIcon(icon);
-    if (overlayTimerRef.current) window.clearTimeout(overlayTimerRef.current);
-    overlayTimerRef.current = window.setTimeout(() => setOverlayIcon(null), 700);
-  }, []);
-
-  const seekBy = useCallback(
-    (delta: number) => {
-      const video = videoRef.current;
-      if (!video || !Number.isFinite(video.duration)) return;
-      video.currentTime = Math.min(
-        Math.max(0, video.currentTime + delta),
-        video.duration,
-      );
-      showControls();
-    },
-    [showControls],
-  );
-
-  const seekToRatio = useCallback(
-    (ratio: number) => {
-      const video = videoRef.current;
-      if (!video || !Number.isFinite(video.duration)) return;
-      video.currentTime = Math.min(Math.max(0, ratio), 1) * video.duration;
-      showControls(false);
-    },
-    [showControls],
-  );
-
-  const togglePlay = useCallback(async () => {
-    const video = videoRef.current;
-    if (!video) return;
-
-    if (video.paused) {
-      try {
-        await video.play();
-        flashOverlay("play");
-      } catch {
-        /* autoplay blocked */
-      }
-    } else {
-      video.pause();
-      flashOverlay("pause");
-    }
-    showControls(false);
-  }, [flashOverlay, showControls]);
-
-  const handleSeek = useCallback(
-    (direction: "back" | "forward") => {
-      seekBy(direction === "back" ? -SEEK_STEP : SEEK_STEP);
-      setSkipHint(direction);
-      window.setTimeout(() => setSkipHint(null), 600);
-    },
-    [seekBy],
-  );
-
-  const toggleMute = useCallback(() => {
-    onMutedChange(!effectiveMuted);
-    showControls(false);
-  }, [effectiveMuted, onMutedChange, showControls]);
-
-  const handleVolume = useCallback(
-    (next: number) => {
-      const clamped = Math.min(1, Math.max(0, next));
-      onVolumeChange(clamped);
-      if (clamped > 0 && muted) onMutedChange(false);
-      if (clamped === 0) onMutedChange(true);
-      showControls(false);
-    },
-    [muted, onMutedChange, onVolumeChange, showControls],
-  );
+  }, [activeSrc, active, destroyHls, mp4Url, src]);
 
   useEffect(() => {
     const video = videoRef.current;
     if (!video) return;
 
-    if (active) {
-      video.currentTime = 0;
-      setCurrentTime(0);
-      const tryPlay = () => {
-        video.play().catch(() => setPlaying(false));
-      };
-      // Wait a tick so HLS can attach
-      if (video.readyState >= 2) tryPlay();
-      else video.addEventListener("loadeddata", tryPlay, { once: true });
-      return () => video.removeEventListener("loadeddata", tryPlay);
+    if (!active) {
+      video.pause();
+      setChrome(false);
+      return;
     }
 
-    video.pause();
-  }, [active, activeSrc]);
+    video.currentTime = 0;
+    setCurrentTime(0);
+    setChrome(false);
+
+    const tryPlay = () => {
+      video.play().catch(() => setPlaying(false));
+    };
+    if (video.readyState >= 2) tryPlay();
+    else video.addEventListener("loadeddata", tryPlay, { once: true });
+    return () => video.removeEventListener("loadeddata", tryPlay);
+  }, [active, activeSrc, setChrome]);
 
   useEffect(() => {
     const video = videoRef.current;
@@ -245,34 +289,41 @@ export function VideoPlayer({
     const video = videoRef.current;
     if (!video) return;
 
-    const onPlay = () => {
-      setPlaying(true);
-      showControls();
-    };
-    const onPause = () => {
-      setPlaying(false);
-      setControlsVisible(true);
-      if (hideTimerRef.current) window.clearTimeout(hideTimerRef.current);
-    };
+    const onPlay = () => setPlaying(true);
+    const onPause = () => setPlaying(false);
     const onWaiting = () => setBuffering(true);
     const onPlaying = () => setBuffering(false);
-    const onCanPlay = () => setBuffering(false);
-    const onTimeUpdate = () => setCurrentTime(video.currentTime);
-    const onDurationChange = () => setDuration(video.duration || 0);
-    const onSeeked = () => setCurrentTime(video.currentTime);
+    const onTime = () => {
+      if (!scrubbingRef.current) setCurrentTime(video.currentTime);
+    };
+    const onMeta = () => setDuration(video.duration || 0);
     const onError = () => {
-      const mp4Fallback =
-        mp4Url && activeSrc !== mp4Url
+      const fallback =
+        mp4Url && remoteSrcRef.current !== mp4Url
           ? mp4Url
-          : src && activeSrc !== src && !isHls(src)
+          : src && remoteSrcRef.current !== src && !isHls(src)
             ? src
             : null;
-      if (mp4Fallback && !triedFallbackRef.current) {
+      if (fallback && !triedFallbackRef.current) {
         triedFallbackRef.current = true;
         destroyHls();
-        setActiveSrc(mp4Fallback);
+        void (async () => {
+          if (shouldProxyMediaAsBlob(fallback)) {
+            const blobUrl = await fetchMediaBlobViaExtension(fallback);
+            if (blobUrl) {
+              if (blobUrlRef.current) URL.revokeObjectURL(blobUrlRef.current);
+              blobUrlRef.current = blobUrl;
+              remoteSrcRef.current = fallback;
+              setActiveSrc(blobUrl);
+              return;
+            }
+          }
+          remoteSrcRef.current = fallback;
+          setActiveSrc(fallback);
+        })();
         return;
       }
+      setFailed(true);
       setPlaying(false);
     };
 
@@ -280,46 +331,124 @@ export function VideoPlayer({
     video.addEventListener("pause", onPause);
     video.addEventListener("waiting", onWaiting);
     video.addEventListener("playing", onPlaying);
-    video.addEventListener("canplay", onCanPlay);
-    video.addEventListener("timeupdate", onTimeUpdate);
-    video.addEventListener("durationchange", onDurationChange);
-    video.addEventListener("loadedmetadata", onDurationChange);
-    video.addEventListener("seeked", onSeeked);
+    video.addEventListener("canplay", onPlaying);
+    video.addEventListener("timeupdate", onTime);
+    video.addEventListener("durationchange", onMeta);
+    video.addEventListener("loadedmetadata", onMeta);
     video.addEventListener("error", onError);
-
-    setPlaying(!video.paused);
-    if (video.duration) setDuration(video.duration);
 
     return () => {
       video.removeEventListener("play", onPlay);
       video.removeEventListener("pause", onPause);
       video.removeEventListener("waiting", onWaiting);
       video.removeEventListener("playing", onPlaying);
-      video.removeEventListener("canplay", onCanPlay);
-      video.removeEventListener("timeupdate", onTimeUpdate);
-      video.removeEventListener("durationchange", onDurationChange);
-      video.removeEventListener("loadedmetadata", onDurationChange);
-      video.removeEventListener("seeked", onSeeked);
+      video.removeEventListener("canplay", onPlaying);
+      video.removeEventListener("timeupdate", onTime);
+      video.removeEventListener("durationchange", onMeta);
+      video.removeEventListener("loadedmetadata", onMeta);
       video.removeEventListener("error", onError);
     };
-  }, [showControls, activeSrc, mp4Url, hlsUrl, destroyHls, src]);
+  }, [activeSrc, destroyHls, mp4Url, src]);
+
+  useEffect(() => {
+    return () => {
+      if (hideTimerRef.current) window.clearTimeout(hideTimerRef.current);
+    };
+  }, []);
+
+  const togglePlay = useCallback(async () => {
+    const video = videoRef.current;
+    if (!video) return;
+    bumpControls();
+    if (video.paused) {
+      try {
+        await video.play();
+      } catch {
+        /* autoplay blocked */
+      }
+    } else {
+      video.pause();
+    }
+  }, [bumpControls]);
+
+  const seekBy = useCallback(
+    (delta: number) => {
+      const video = videoRef.current;
+      if (!video || !Number.isFinite(video.duration)) return;
+      video.currentTime = Math.min(
+        Math.max(0, video.currentTime + delta),
+        video.duration,
+      );
+      bumpControls();
+    },
+    [bumpControls],
+  );
+
+  const seekToClientX = useCallback((clientX: number) => {
+    const track = scrubRef.current;
+    const video = videoRef.current;
+    if (!track || !video || !Number.isFinite(video.duration)) return;
+    const rect = track.getBoundingClientRect();
+    const ratio = Math.min(1, Math.max(0, (clientX - rect.left) / rect.width));
+    video.currentTime = ratio * video.duration;
+    setCurrentTime(video.currentTime);
+  }, []);
+
+  const onScrubPointerDown = useCallback(
+    (e: ReactPointerEvent<HTMLDivElement>) => {
+      e.preventDefault();
+      e.stopPropagation();
+      scrubbingRef.current = true;
+      bumpControls();
+      e.currentTarget.setPointerCapture(e.pointerId);
+      seekToClientX(e.clientX);
+    },
+    [bumpControls, seekToClientX],
+  );
+
+  const onScrubPointerMove = useCallback(
+    (e: ReactPointerEvent<HTMLDivElement>) => {
+      if (!scrubbingRef.current) return;
+      seekToClientX(e.clientX);
+    },
+    [seekToClientX],
+  );
+
+  const onScrubPointerUp = useCallback(() => {
+    scrubbingRef.current = false;
+    bumpControls();
+  }, [bumpControls]);
+
+  const toggleMute = useCallback(() => {
+    onMutedChange(!effectiveMuted);
+    bumpControls();
+  }, [bumpControls, effectiveMuted, onMutedChange]);
+
+  const handleVolume = useCallback(
+    (next: number) => {
+      const clamped = Math.min(1, Math.max(0, next));
+      onVolumeChange(clamped);
+      if (clamped > 0 && muted) onMutedChange(false);
+      if (clamped === 0) onMutedChange(true);
+      bumpControls();
+    },
+    [bumpControls, muted, onMutedChange, onVolumeChange],
+  );
 
   useEffect(() => {
     if (!active) return;
-
     const onKey = (e: KeyboardEvent) => {
-      const target = e.target as HTMLElement;
-      if (target.tagName === "INPUT" || target.tagName === "TEXTAREA") return;
-
+      const tag = (e.target as HTMLElement).tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA") return;
       if (e.key === " " || e.code === "Space") {
         e.preventDefault();
         void togglePlay();
       } else if (e.key === "ArrowLeft") {
         e.preventDefault();
-        handleSeek("back");
+        seekBy(-SEEK_STEP);
       } else if (e.key === "ArrowRight") {
         e.preventDefault();
-        handleSeek("forward");
+        seekBy(SEEK_STEP);
       } else if (e.key === "m" || e.key === "M") {
         e.preventDefault();
         toggleMute();
@@ -331,55 +460,28 @@ export function VideoPlayer({
         handleVolume(volume - 0.1);
       }
     };
-
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [active, handleSeek, handleVolume, toggleMute, togglePlay, volume]);
+  }, [active, handleVolume, seekBy, toggleMute, togglePlay, volume]);
 
-  const startScrub = useCallback(
-    (clientX: number) => {
-      const track = progressRef.current;
-      if (!track) return;
-
-      const scrub = (x: number) => {
-        const rect = track.getBoundingClientRect();
-        seekToRatio((x - rect.left) / rect.width);
-      };
-
-      scrub(clientX);
-
-      const onMove = (e: Event) => {
-        const x =
-          "touches" in e
-            ? ((e as TouchEvent).touches[0]?.clientX ?? 0)
-            : (e as globalThis.MouseEvent).clientX;
-        scrub(x);
-      };
-      const onEnd = () => {
-        window.removeEventListener("mousemove", onMove);
-        window.removeEventListener("mouseup", onEnd);
-        window.removeEventListener("touchmove", onMove);
-        window.removeEventListener("touchend", onEnd);
-      };
-
-      window.addEventListener("mousemove", onMove);
-      window.addEventListener("mouseup", onEnd);
-      window.addEventListener("touchmove", onMove);
-      window.addEventListener("touchend", onEnd);
+  const onVolPointer = useCallback(
+    (clientY: number, track: HTMLElement) => {
+      const rect = track.getBoundingClientRect();
+      const ratio = 1 - Math.min(1, Math.max(0, (clientY - rect.top) / rect.height));
+      handleVolume(ratio);
     },
-    [seekToRatio],
+    [handleVolume],
   );
 
-  const handleSurfaceClick = (e: MouseEvent<HTMLButtonElement>) => {
+  const onSurfaceClick = (e: MouseEvent<HTMLButtonElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
     const ratio = (e.clientX - rect.left) / rect.width;
-
-    if (ratio < 0.3) {
-      handleSeek("back");
+    if (ratio < 0.28) {
+      seekBy(-SEEK_STEP);
       return;
     }
-    if (ratio > 0.7) {
-      handleSeek("forward");
+    if (ratio > 0.72) {
+      seekBy(SEEK_STEP);
       return;
     }
     void togglePlay();
@@ -392,11 +494,13 @@ export function VideoPlayer({
         ? SpeakerLow
         : SpeakerHigh;
 
+  const volumeLevel = effectiveMuted ? 0 : volume;
+
   return (
     <div
-      className={`rt-player${controlsVisible ? " controls-visible" : ""}${playing ? " is-playing" : " is-paused"}`}
-      onMouseMove={() => showControls()}
-      onTouchStart={() => showControls()}
+      className={`rt-player${controlsVisible ? " is-chrome" : ""}${playing ? " is-playing" : " is-paused"}`}
+      onMouseMove={bumpControls}
+      onPointerDown={bumpControls}
     >
       <video
         ref={videoRef}
@@ -411,140 +515,139 @@ export function VideoPlayer({
       <button
         type="button"
         className="rt-player-surface"
-        onClick={handleSurfaceClick}
+        onClick={onSurfaceClick}
         aria-label={playing ? "Pause video" : "Play video"}
       />
 
-      {buffering && active && (
-        <div className="rt-player-buffering">
+      {buffering && active && !failed && (
+        <div className="rt-player-buffering" aria-hidden>
           <div className="rt-spinner" />
         </div>
       )}
 
-      {overlayIcon && (
-        <div className="rt-player-overlay-icon">
-          {overlayIcon === "play" ? (
-            <Play size={ICON_LG} weight="fill" className="rt-player-icon-lg" />
-          ) : (
-            <Pause size={ICON_LG} weight="fill" className="rt-player-icon-lg" />
-          )}
-        </div>
-      )}
-
-      {skipHint && (
-        <div className={`rt-skip-hint ${skipHint}`}>
-          {skipHint === "back" ? `- ${SEEK_STEP}s` : `+ ${SEEK_STEP}s`}
-        </div>
-      )}
-
-      {!playing && active && !buffering && !overlayIcon && (
+      {!playing && active && !buffering && !failed && (
         <div className="rt-player-idle-icon" aria-hidden>
-          <Play size={ICON_XL} weight="fill" className="rt-player-icon-xl" />
+          <Play size={ICON_CENTER} weight="fill" />
         </div>
       )}
 
-      <div className="rt-player-bar">
-        <div className="rt-player-transport">
+      {failed && (
+        <div className="rt-player-failed">
+          <span>Couldn’t load video</span>
           <button
             type="button"
-            className="rt-player-btn"
-            onClick={(e) => {
-              e.stopPropagation();
-              handleSeek("back");
+            className="rt-player-retry"
+            onClick={() => {
+              triedFallbackRef.current = false;
+              setFailed(false);
+              setLoadToken((n) => n + 1);
             }}
-            aria-label="Rewind 10 seconds"
           >
-            <Rewind size={ICON_SM} weight="fill" />
+            Retry
           </button>
+        </div>
+      )}
 
+      <div
+        className={`rt-player-dock${controlsVisible ? " is-open" : ""}`}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="rt-player-dock-row">
           <button
             type="button"
             className="rt-player-btn rt-player-btn-main"
-            onClick={(e) => {
-              e.stopPropagation();
-              void togglePlay();
-            }}
+            onClick={() => void togglePlay()}
             aria-label={playing ? "Pause" : "Play"}
           >
             {playing ? (
-              <Pause size={ICON_SM} weight="fill" />
+              <Pause size={ICON} weight="fill" />
             ) : (
-              <Play size={ICON_SM} weight="fill" />
+              <Play size={ICON} weight="fill" />
             )}
           </button>
 
-          <button
-            type="button"
-            className="rt-player-btn"
-            onClick={(e) => {
-              e.stopPropagation();
-              handleSeek("forward");
-            }}
-            aria-label="Forward 10 seconds"
-          >
-            <FastForward size={ICON_SM} weight="fill" />
-          </button>
-        </div>
+          <span className="rt-player-time">
+            {formatVideoTime(currentTime)}
+          </span>
 
-        <span className="rt-video-time">{formatVideoTime(currentTime)}</span>
-        <span className="rt-video-time rt-video-time-end">
-          {formatVideoTime(duration)}
-        </span>
+          <span className="rt-player-time rt-player-time-end">
+            {formatVideoTime(duration)}
+          </span>
+
+          <div
+            className={`rt-player-vol${volOpen ? " is-open" : ""}`}
+            onMouseEnter={() => {
+              setVolOpen(true);
+              bumpControls();
+            }}
+            onMouseLeave={() => setVolOpen(false)}
+          >
+            <div className="rt-player-vol-flyout">
+              <div
+                className="rt-player-vol-track"
+                role="slider"
+                aria-label="Volume"
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={Math.round(volumeLevel * 100)}
+                tabIndex={0}
+                onPointerDown={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  const track = e.currentTarget;
+                  track.setPointerCapture(e.pointerId);
+                  onVolPointer(e.clientY, track);
+                  bumpControls();
+                }}
+                onPointerMove={(e) => {
+                  if (!e.currentTarget.hasPointerCapture(e.pointerId)) return;
+                  onVolPointer(e.clientY, e.currentTarget);
+                  bumpControls();
+                }}
+              >
+                <div className="rt-player-vol-rail" />
+                <div
+                  className="rt-player-vol-fill"
+                  style={{ height: `${volumeLevel * 100}%` }}
+                />
+                <div
+                  className="rt-player-vol-thumb"
+                  style={{ bottom: `calc(${volumeLevel * 100}% - 6px)` }}
+                />
+              </div>
+            </div>
+
+            <button
+              type="button"
+              className="rt-player-btn"
+              onClick={toggleMute}
+              aria-label={effectiveMuted ? "Unmute" : "Mute"}
+            >
+              <VolumeIcon size={ICON} weight="fill" />
+            </button>
+          </div>
+        </div>
 
         <div
-          className={`rt-player-volume${volumeOpen ? " open" : ""}`}
-          onMouseEnter={() => setVolumeOpen(true)}
-          onMouseLeave={() => setVolumeOpen(false)}
+          ref={scrubRef}
+          className="rt-player-scrub"
+          onPointerDown={onScrubPointerDown}
+          onPointerMove={onScrubPointerMove}
+          onPointerUp={onScrubPointerUp}
+          onPointerCancel={onScrubPointerUp}
+          role="slider"
+          aria-label="Seek"
+          aria-valuemin={0}
+          aria-valuemax={duration || 0}
+          aria-valuenow={currentTime}
+          tabIndex={0}
         >
-          <button
-            type="button"
-            className="rt-player-btn"
-            onClick={(e) => {
-              e.stopPropagation();
-              toggleMute();
-            }}
-            aria-label={effectiveMuted ? "Unmute" : "Mute"}
-          >
-            <VolumeIcon size={ICON_SM} weight="fill" />
-          </button>
-          <input
-            type="range"
-            className="rt-player-volume-slider"
-            min={0}
-            max={1}
-            step={0.05}
-            value={effectiveMuted ? 0 : volume}
-            onChange={(e) => handleVolume(Number(e.target.value))}
-            onClick={(e) => e.stopPropagation()}
-            aria-label="Volume"
-          />
-        </div>
-      </div>
-
-      <div
-        ref={progressRef}
-        className="rt-player-scrub"
-        onMouseDown={(e) => {
-          e.preventDefault();
-          e.stopPropagation();
-          startScrub(e.clientX);
-        }}
-        onTouchStart={(e) => {
-          e.stopPropagation();
-          const touch = e.touches[0];
-          if (touch) startScrub(touch.clientX);
-        }}
-        role="slider"
-        aria-label="Video progress"
-        aria-valuemin={0}
-        aria-valuemax={duration}
-        aria-valuenow={currentTime}
-      >
-        <div className="rt-player-scrub-track">
-          <div
-            className="rt-player-scrub-fill"
-            style={{ width: `${progress * 100}%` }}
-          />
+          <div className="rt-player-scrub-track">
+            <div
+              className="rt-player-scrub-fill"
+              style={{ width: `${progress * 100}%` }}
+            />
+          </div>
         </div>
       </div>
     </div>

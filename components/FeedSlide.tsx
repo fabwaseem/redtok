@@ -52,6 +52,7 @@ export function FeedSlide({
     (media.type === "video" || media.type === "animated_gif");
   const [downloading, setDownloading] = useState(false);
   const [revealed, setRevealed] = useState(false);
+  const [controlsVisible, setControlsVisible] = useState(false);
 
   const shouldBlur = blurNsfw && (item.nsfw || item.spoiler) && !revealed;
 
@@ -96,7 +97,7 @@ export function FeedSlide({
 
   return (
     <article
-      className="rt-slide"
+      className={`rt-slide${isVideo ? (controlsVisible ? " chrome-controls" : " chrome-meta") : ""}`}
       data-active={active}
       data-index={index}
       data-has-video={isVideo ? "true" : undefined}
@@ -114,6 +115,7 @@ export function FeedSlide({
               volume={volume}
               onMutedChange={onMutedChange}
               onVolumeChange={onVolumeChange}
+              onControlsVisibleChange={setControlsVisible}
             />
           ) : (
             <img
