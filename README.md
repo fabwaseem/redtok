@@ -11,6 +11,14 @@ TikTok-style vertical media feed for Reddit — photos, galleries, and videos on
 - Feed cache + virtualized slides
 - Download media, fullscreen, `j`/`k` navigation
 
+## Tech stack
+
+[WXT](https://wxt.dev) (Manifest V3 for Chrome, Firefox build included), React 19, TypeScript, hls.js for video.
+
+## Install from source
+
+Requires Node.js and pnpm or npm.
+
 ## Develop
 
 ```bash
@@ -42,3 +50,9 @@ Unauthenticated scrapers are blocked by Reddit; the extension is designed to run
 ## Privacy
 
 Runs only on `reddit.com`. Session stays local — no analytics or third-party account collection.
+
+## License
+
+MIT, see [LICENSE](LICENSE).
+
+Built by [Waseem Anjum](https://fabwaseem.com).
